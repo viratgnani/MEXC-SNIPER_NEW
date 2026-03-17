@@ -1,0 +1,30 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Logs and Data
+logs/
+data/*.csv
+data/charts/
+*.log
+*.csv
+
+# OS and IDE
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Deployment
+mexc-key.pem
+EOF
