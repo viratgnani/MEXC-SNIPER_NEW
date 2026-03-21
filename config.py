@@ -56,6 +56,38 @@ TRAILING_STOP_TIERS = [
 # Legacy/Default if tiers are disabled
 TRAILING_STOP_PCT = 15.0
 
+# ─────────────────────────────────────────────
+# REALITY MODE SIMULATION
+# Treat paper trades as if they were real money.
+# This makes paper results directly predictive of live outcomes.
+# ─────────────────────────────────────────────
+
+# Virtual starting balance ($)
+VIRTUAL_CAPITAL_USD      = 1000.0
+
+# Fixed % of capital per trade (5% → $50 per trade on $1k balance)
+POSITION_SIZE_PCT        = 5.0
+
+# Hard stop: exit immediately if price drops this % below ENTRY (not peak)
+# This prevents a sudden dump from wiping the trade before trailing stop kicks in
+HARD_STOP_PCT            = 10.0
+
+# Skip trade if the price has ALREADY pumped more than this % from first_price
+# (We would be exit liquidity for early buyers)
+SKIP_IF_ALREADY_PUMPED_PCT = 35.0
+
+# Skip trade if the order book spread is wider than this %
+# Wide spread = dangerous, illiquid market
+MAX_SPREAD_PCT           = 3.0
+
+# Limit order simulation: place buy at X% BELOW current price (pullback entry)
+# If price never comes back down within LIMIT_ORDER_TIMEOUT_S, cancel trade
+LIMIT_ORDER_PULLBACK_PCT = 2.0
+LIMIT_ORDER_TIMEOUT_S    = 60
+
+# MEXC taker fee (0.2% per trade — entry AND exit)
+TRADER_FEE_PCT           = 0.2
+
 # Max seconds to wait for first trade after symbol appears.
 # MEXC adds symbols to defaultSymbols BEFORE trading opens (sometimes many hours early).
 # 86400s = 24 hours wait — functionally "forever" to ensure no listing is missed.
