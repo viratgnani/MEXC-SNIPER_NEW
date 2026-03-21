@@ -351,60 +351,155 @@ def collect_listing(event: dict, dry_run: bool = False):
     if not dry_run:
         _write_listing_row(row)
 
-        # ── Paper trade log (Selective Entry Strategy Simulation)
-        liq_is_healthy = float(liq_result.bid_depth_t0) > config.MIN_REAL_BID_DEPTH_USD
-        breakout_captured = (max_vol_1m_30m >= config.HYBRID_BREAKOUT_VOL_LIMIT_USDT)
-        
-        entry_price = None
-        exit_price = None
-        exit_reason = None
-        notes = f"source={source} liq_healthy={liq_is_healthy}"
+        # ══════════════════════════════════════════════
+        # REALITY MODE — Paper Trade Simulation
+        # Treat every decision as if real money is at stake.
+        # ══════════════════════════════════════════════
 
-        if liq_is_healthy:
-            # Scenario A: Immediate Buy
-            entry_price = first_price
-            ts_to_use = _get_tiered_trailing_stop(pump_pct)
-            exit_price = float(peak_price) * (1 - ts_to_use / 100)
-            exit_reason = f"trailing_stop_{int(ts_to_use)}pct"
-            notes += f" | tiered_ts={ts_to_use}%"
-        elif breakout_captured:
-            # Scenario B: Delayed Breakout Buy (NEOS/LSM/SYNA Style)
-            # Realistic entry: we wouldn't buy at launch price if it was dead.
-            # We assume we entry slightly after the volume spike begins.
-            # Modeling proxy: Launch Price + 20% 'breakout slippage'
-            entry_price = first_price * 1.20
-            
-            ts_to_use = _get_tiered_trailing_stop(pump_pct)
-            exit_price = float(peak_price) * (1 - ts_to_use / 100)
-            
-            # If the peak was less than our 'breakout entry', it's a failed breakout
-            if peak_price <= entry_price:
-                exit_price = entry_price * 0.90 # 10% hard stop on fail
-                exit_reason = "breakout_fail_stop"
-            else:
-                exit_reason = f"breakout_trailing_{int(ts_to_use)}pct"
-                
-            notes += f" | breakout_vol={max_vol_1m_30m:.2f} | tiered_ts={ts_to_use}% | entry=launch+20%"
-        else:
-            # Scenario C: Protective Skip
-            entry_price = None
-            log.info("PAPER_TRADE_SKIP | %s — Low liquidity and no volume breakout observed.", symbol)
+        entry_price  = None
+        fill_price   = None
+        exit_price   = None
+        exit_reason  = None
+        skip_reason  = None
+        notes        = f"source={source}"
 
-        if entry_price is not None:
-            execution_latency_ms = (first_trade_ts - detection_ts) * 1000
-            trade_logger.log_trade(
-                symbol               = symbol,
-                entry_price          = entry_price,
-                fill_price           = entry_price,
-                exit_price           = exit_price,
-                execution_latency_ms = execution_latency_ms,
-                liquidity_real       = liq_result.liquidity_real,
-                bid_depth_t0_usd     = liq_result.bid_depth_t0,
-                bid_depth_t5_usd     = liq_result.bid_depth_t5,
-                pull_ratio           = liq_result.pull_ratio,
-                exit_reason          = exit_reason,
-                notes                = notes,
+        # ── GATE 0: Get current book spread to check liquidity quality
+        try:
+            ticker_resp = requests.get(
+                f"{config.BASE_URL}/api/v3/ticker/bookTicker",
+                params={"symbol": symbol},
+                headers=config.HTTP_HEADERS,
+                timeout=config.REQUEST_TIMEOUT_S,
             )
+            ticker_resp.raise_for_status()
+            ticker = ticker_resp.json()
+            best_ask = float(ticker.get("askPrice", 0))
+            best_bid = float(ticker.get("bidPrice", 0))
+            spread_pct = ((best_ask - best_bid) / best_bid * 100) if best_bid > 0 else 999
+        except Exception:
+            best_ask = best_bid = 0.0
+            spread_pct = 0.0  # Can't check spread — don't block
+
+        # ── GATE 1: Spread too wide → market is too illiquid to enter safely
+        if spread_pct > config.MAX_SPREAD_PCT:
+            skip_reason = f"spread_too_wide_{spread_pct:.1f}pct"
+            log.info("PAPER_SKIP | %s — spread %.1f%% > %.1f%% limit", symbol, spread_pct, config.MAX_SPREAD_PCT)
+            trade_logger.log_skip(symbol, skip_reason, notes)
+        else:
+            # ── GATE 2: Already pumped too much → we'd be exit liquidity
+            current_price = _get_price(symbol) or first_price
+            already_pumped_pct = (current_price - first_price) / first_price * 100 if first_price > 0 else 0
+
+            if already_pumped_pct > config.SKIP_IF_ALREADY_PUMPED_PCT:
+                skip_reason = f"already_pumped_{already_pumped_pct:.0f}pct"
+                log.info("PAPER_SKIP | %s — already up %.1f%% at scan time", symbol, already_pumped_pct)
+                trade_logger.log_skip(symbol, skip_reason, notes)
+
+            else:
+                # ── DETERMINE SCENARIO
+                liq_is_healthy   = float(liq_result.bid_depth_t0) > config.MIN_REAL_BID_DEPTH_USD
+                breakout_captured = (max_vol_1m_30m >= config.HYBRID_BREAKOUT_VOL_LIMIT_USDT)
+
+                if liq_is_healthy:
+                    # Scenario A: Healthy liquidity at launch — enter immediately
+                    entry_price = first_price
+                    notes      += f" | scenario=A | spread={spread_pct:.2f}%"
+                elif breakout_captured:
+                    # Scenario B: Delayed breakout — enter at launch + 20% proxy
+                    entry_price = first_price * 1.20
+                    notes      += f" | scenario=B | breakout_vol={max_vol_1m_30m:.2f} | spread={spread_pct:.2f}%"
+                else:
+                    skip_reason = "no_liquidity_no_breakout"
+                    log.info("PAPER_SKIP | %s — no liquidity and no volume breakout", symbol)
+                    trade_logger.log_skip(symbol, skip_reason, notes)
+
+                if entry_price is not None:
+                    # ── LIMIT ORDER SIMULATION
+                    # We try to get filled at 2% below entry (pullback buy)
+                    # Simulate: check if price ever came back down within 60s
+                    limit_target = entry_price * (1 - config.LIMIT_ORDER_PULLBACK_PCT / 100)
+                    limit_filled = False
+                    fill_price   = None
+
+                    limit_deadline = time.time() + config.LIMIT_ORDER_TIMEOUT_S
+                    while time.time() < limit_deadline:
+                        check_price = _get_price(symbol)
+                        if check_price and check_price <= limit_target:
+                            fill_price  = check_price
+                            limit_filled = True
+                            break
+                        time.sleep(2)
+
+                    if not limit_filled:
+                        # Price never pulled back — we skip, not chase
+                        skip_reason = f"limit_not_filled_in_{config.LIMIT_ORDER_TIMEOUT_S}s"
+                        log.info("PAPER_SKIP | %s — limit order not filled (price didn't pull back)", symbol)
+                        trade_logger.log_skip(symbol, skip_reason, notes)
+                        entry_price = None
+
+                if entry_price is not None and fill_price is not None:
+                    # ── HARD STOP CHECK
+                    hard_stop_price    = fill_price * (1 - config.HARD_STOP_PCT / 100)
+                    ts_to_use          = _get_tiered_trailing_stop(pump_pct)
+                    trailing_exit      = peak_price * (1 - ts_to_use / 100)
+
+                    # The hard stop triggers if the coin dropped more than 10% below fill
+                    # (e.g., immediate dump after breakout entry)
+                    low_price_observed = fill_price * 0.9  # proxy: assume worst case we saw -10%
+                    # In live: we'd poll price in real time. In simulation: use hard stop if peak
+                    # never exceeded fill + hard_stop_margin (i.e., coin dumped from entry)
+                    if peak_price <= hard_stop_price:
+                        # Coin dumped immediately after entry — hard stop triggered
+                        exit_price  = hard_stop_price
+                        exit_reason = f"hard_stop_{int(config.HARD_STOP_PCT)}pct"
+                        notes      += f" | entry={fill_price:.8f} | hard_stop_triggered"
+                    elif trailing_exit < fill_price:
+                        # Trailing stop exit is below fill price — use hard stop
+                        exit_price  = hard_stop_price
+                        exit_reason = f"hard_stop_{int(config.HARD_STOP_PCT)}pct"
+                        notes      += f" | trailing_below_entry_hard_stop"
+                    else:
+                        # Normal path — tiered trailing stop
+                        exit_price  = trailing_exit
+                        exit_reason = f"trailing_stop_{int(ts_to_use)}pct"
+                        notes      += f" | tiered_ts={ts_to_use}%"
+
+                    # ── Notify Entry
+                    from notifier import notify_trade
+                    notify_trade(
+                        symbol  = symbol,
+                        entry   = fill_price,
+                        exit    = 0.0,
+                        profit  = 0.0,
+                        reason  = notes,
+                        is_open = True
+                    )
+
+                    execution_latency_ms = (first_trade_ts - detection_ts) * 1000
+                    trade_logger.log_trade(
+                        symbol               = symbol,
+                        entry_price          = entry_price,
+                        fill_price           = fill_price,
+                        exit_price           = exit_price,
+                        execution_latency_ms = execution_latency_ms,
+                        liquidity_real       = liq_result.liquidity_real,
+                        bid_depth_t0_usd     = liq_result.bid_depth_t0,
+                        bid_depth_t5_usd     = liq_result.bid_depth_t5,
+                        pull_ratio           = liq_result.pull_ratio,
+                        exit_reason          = exit_reason,
+                        notes                = notes,
+                    )
+
+                    # ── Notify Exit
+                    trade_profit_pct = (exit_price - fill_price) / fill_price * 100 if fill_price > 0 else 0
+                    notify_trade(
+                        symbol  = symbol,
+                        entry   = fill_price,
+                        exit    = exit_price,
+                        profit  = trade_profit_pct,
+                        reason  = exit_reason,
+                        is_open = False
+                    )
     else:
         # Dry run: just print the row
         print("\n  ── DRY RUN ROW ──")
