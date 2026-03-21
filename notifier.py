@@ -94,13 +94,35 @@ def notify_heartbeat(symbol_count: int, upcoming_count: int):
     )
 
 
+def notify_trade(symbol: str, entry: float, exit: float, profit: float, reason: str, is_open: bool = False):
+    """Send a trade alert (Entry or Exit) to Telegram."""
+    emoji = "💰" if profit >= 0 else "📉"
+    status = "ENTRY" if is_open else "EXIT"
+    
+    if is_open:
+        msg = (
+            f"🚀 *TRADE {status}* | `{symbol}`\n"
+            f"Entry: `${entry:.8f}`\n"
+            f"Reason: {reason}"
+        )
+    else:
+        msg = (
+            f"{emoji} *TRADE {status}* | `{symbol}`\n"
+            f"Exit: `${exit:.8f}`\n"
+            f"Profit: *{profit:+.2f}%*\n"
+            f"Reason: {reason}"
+        )
+    
+    _telegram(msg)
+
+
 # ─────────────────────────────────────────────
 # TELEGRAM
 # ─────────────────────────────────────────────
 
 def _telegram(text: str):
     """Send a message via Telegram Bot API (silently skips if not configured)."""
-    if not config.TELEGRAM_ENABLED:
+    if not config.TELEGRAM_ENABLED or not config.TELEGRAM_BOT_TOKEN:
         return
     try:
         url = f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/sendMessage"
