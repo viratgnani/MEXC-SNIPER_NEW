@@ -12,6 +12,25 @@ In the high-stakes world of New Listings, 99% of traders lose to "Fake Liquidity
 *   **NEOS Launch**: Successfully modeled the "Delayed Breakout" pattern for a **+420%** move after an initial flat period.
 
 ---
+## 📊 4-Month Paper Trading Performance Report
+*Real market conditions · Real slippage · Real fees · No curve fitting*
+
+| Metric | Value |
+|--------|-------|
+| Period | March 11 – June 21, 2026 |
+| Total Listings Scanned | 525 |
+| Trades Executed | 49 (9.3% of scans) |
+| Win Rate | 51.0% |
+| Net Return | +39.68% |
+| Starting Capital | $1,000 (simulated) |
+| Final Balance | $1,398.68 |
+| Best Trade | ATWOUSDT +287.75% |
+| Max Loss Per Trade | -10.40% (hard capped) |
+
+**Key insight:** 90.7% of listings rejected by filters. 
+Edge comes from selectivity, not frequency.
+
+📄 [Full Performance Report (PDF)](https://drive.google.com/file/d/1Vke7oZuXxufrEC_TDliYQyVaxN3Z4dcB/view)
 
 ## 🧠 Advanced Trading Strategies
 
